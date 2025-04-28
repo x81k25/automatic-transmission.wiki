@@ -4,6 +4,13 @@
 
 This repository collection provides a comprehensive, over-engineered media automation ecosystem that serves both as a functional home media management solution and as a demonstration of enterprise-grade architecture patterns. The system automates the discovery, downloading, classification, and organization of media content through a pipeline of interconnected services deployed on Kubernetes.
 
+## Wiki Navigation
+
+| Repository                                 | Description                       | 
+|--------------------------------------------|-----------------------------------|
+| [architecture](https://github.com/x81k25/automatic-transmission/wiki/architecture) | all the cool diagrams are in here |
+
+
 ## Purpose
 
 This ecosystem serves two primary goals:
