@@ -1,0 +1,22 @@
+# IDE files
+.idea/
+.vscode/
+*.iml
+*.iws
+*.ipr
+.vs/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temporary files
+*~
+*.swp
+*.swo
+.#*
+
+# Build directories
+_build/
+build/
