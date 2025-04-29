@@ -1,10 +1,17 @@
 ### system architecture
-#### System Context Diagram (C4 model)
-This diagram:
--   Shows your entire system as a single box
--   Illustrates external users and systems that interact with yours
--   Depicts major data flows between components
--   Provides the highest-level view of your architecture
+#### System Context Diagram 
+- all services operating within the automatic-transmission platform are contained with k3s cluster
+- multiple external data sources feed the automatic transmission platform
+  - RSS feeds are used to automatically pull in new media elements as they are published from various entities
+  - OMBD is used to collect media metadata
+  - the Anthropic API is used to assist in metadata collection when traditional approaches fail
+  - the global media network is the source of the actual media files ingested into the system
+- the media downloads are migrated to and read from the media library
+  - the media library location is defined by hostpaths within the automatic-transmission k8s-manifests
+  - by design the media library is independent of the k3s cluster
+  - if the entire cluster were to fail, or to be wiped, the media library would be intact and would still be accessible via traditional means on the host server
+  - in addition to being written, the media library is read from for various services contained within the cluster
+- the services within the cluster are broken down in multiple diagrams below
 
 ```mermaid
 flowchart TD
@@ -17,8 +24,8 @@ flowchart TD
         network"])
     
     %% user interfaces
-    plex([Plex])
-    
+    media-library[media library]
+        
     subgraph at["automatic transmission platform"]
         k3s["k3s cluster"]
     end
@@ -30,11 +37,11 @@ flowchart TD
         metadata"| at
     anthropic -->|"media
         metadata"| at
-    media-network -->|"media
+    media-network <-->|"media
         data"| at
     
     %% user connection interfaces
-    at -->|"content"| plex
+    at <-->|"content"| media-library
         
     classDef system fill:#1168bd,stroke:#0b4884,color:white;
     classDef external fill:#91cb7a,stroke:#5a8149,color:white;
@@ -47,16 +54,90 @@ flowchart TD
     class plex user;
 ```
 
-### GKE Service Flow Diagram
--   Stateless service design with clear separation of concerns between ingest, processing, and API layers
--   Well-structured data flow using PubSub messaging for reliable asynchronous communication
--   Proper isolation of ML workloads (training/inference) from core processing
--   Scalable database strategy with Cloud SQL for structured data and Cloud Storage for media
--   Robust monitoring implementation with complementary tools (Prometheus, Grafana, DataDog)
--   API-first approach with multiple access points (API Gateway and Cloud Endpoints)
--   Orchestration through Airflow allowing for scheduled, reliable workflow management
--   Cloud-native design leveraging GKE for containerization and orchestration benefits
--   Clear external service integration pattern with OpenAI
+### service layer diagram
+- the below diagram contains a high level view of the system architecture within the cluster at the namespace level
+
+#### processing layer
+- it can quickly be ascertained that the data processing layer is the heart of the automatic transmission
+- all services in the processing layer are written in Python
+- the processing layer consists of multiple services that do the lifting and shifting of media metadata
+- all services in the processing layer are triggered by or via the orchestration layer
+
+#### orchestration layer
+- utilizes Airflow and Airflow workers for scheduled jobs
+- utilizes Kafka for highly reliable services event based tiggers
+- Airflow is also used to conduct regular model retraining in the ML layer 
+
+#### machine learning layer
+- delivers model inferences as a service via API
+- container MFLow containers for MLOps
+- currently contains the MinIO containers for storing model objects
+- machine learning uses PostgreSQL for storing
+- the machine learning also consists of the service to retrain models, log performance in MFLow, and log model objects in MinIO
+
+#### automatic-transmission daemon
+- connects to the media network to perform the media downloads
+
+#### PostgreSQL
+- contains containerized PostgreSQL database utilized by multiply other layers
+- also contain PGAdmin4 container for accessing media elements via GUI SQL client
+
+#### monitoring layer
+- will consist of Grafana and Prometheus
+
+#### user interface layer
+- the primary component of the UI layer is a plex media server connected to the media-library
+- the UI layer will also contain GUI apps for easily performing common interactions with the media library metadata  
+
+```mermaid
+flowchart LR   
+    %% external data connections
+    rss-feeds(["RSS 
+        Feeds"])
+    omdb([OMDB])
+    anthropic([Anthropic])
+    media-network(["media 
+        network"])
+        
+    %% external data stores
+    media-library
+
+    %% Middle - GKE Cluster
+    subgraph gke["GKE cluster"]
+        %% gke namespaces
+        monitoring[monitoring layer]
+        processing["data processing layer"]
+        atd["automatic-transmission daemon"]
+        orchestration[orchestration layer]
+        db[PostgreSQL]
+        ui([user interface layer])
+        ml[machine learning layer]
+
+        %% internal interactions
+        orchestration --> ml
+        processing <--> orchestration
+        processing <--> atd
+        processing <--> db
+        processing <--> ml    
+        processing --> ui
+        ml <--> db
+        db <--> ui
+    end
+        
+    %% external service ingest
+    rss-feeds --> processing
+    omdb --> processing
+    anthropic --> processing
+    media-network --> atd
+    media-library --> ui
+    
+    %% data output
+    atd --> media-library
+    atd --> media-library
+```
+
+### data flow diagram
+- demonstrates how data flows throughout the processing layer
 
 ```mermaid
 flowchart LR   
@@ -136,25 +217,17 @@ flowchart LR
     %% other external interactions
     transfer --> media-library
     media-library --> plex
-
-
-    
-
 ```
 
-#### Data Flow Diagram (Level 0)
-Depicts major data flows between systems without implementation details
-
-#### Sequence Diagram
+#### data processing sequence diagram
 
 ```mermaid
 sequenceDiagram
     participant airflow as Airflow
     participant kafka as Kafka
-    
-    
-    participant rss_ingest as RSS Ingest
-    participant collect_media as Collection
+        
+    participant rss_ingest as RSS Ingest #LightBlue
+    participant collect_media as Collection #Red
     participant collect_metadata as Metadata Collection
     participant filter_media as Filter
     participant reel_driver as reel-driver
@@ -173,7 +246,7 @@ sequenceDiagram
     
     airflow->>rss_ingest: trigger ingest
     activate rss_ingest
-    Note right of airflow: scheduled trigger
+    Note right of airflow: scheduled trigger 
     rss_ingest->>pgsql: insert records
     rss_ingest->>kafka: transmit hashes
     deactivate rss_ingest
@@ -229,4 +302,72 @@ sequenceDiagram
     Note right of airflow: scheduled trigger
     cleanup_media->>pgsql: update records
     deactivate cleanup_media
+```
+
+### deployment pattern
+- all necessary code to deploy the system is contained in the multiple repositories listed on the Home page
+
+#### host server dependancies
+- several dependencies, contained within the k3s-baremetal-terraform readme, must be installed as the first step
+- the platform was configured to run on an ubuntu server, but any cloud or bare metal server may be used, although some alterations may be required dependending on the linux system in use
+
+#### Terraform
+- the terraform k3s module must be applied first
+- after the k3s module is deployed, all other services may be deployed
+- any other dependencies are hard-coded in the terraform deployment
+- all initial managements service credentials can be set in .tfvars
+
+#### individual service repositories & GHCR
+- several repositories are currently required for this platform to function
+- the repositories are all public GitHub repositories
+- all GitHub build container images via GitHub actions, and deposit the container images in GHCR
+- with edits to the Terraform script, this could be altered to utilize a different container repository
+- the GHCR containers are designed with the intent, that as many variable as reasonable can be controlled by the k8s-manifests repository downstream
+
+#### k8s-manifests
+- this is the only repository that is a hard requirement for the platform
+- this repository contains the manifests to deploy all pods not deployed by Terraform
+- a majority of the deployment configuration variables are set in the k8s-manifests repository
+- ArgoCD must have access to a repository of manifest to function
+- ArgoCD could be pointed to a different repository by altering the Terraform config
+
+#### Rancher
+- Rancher is deployed by Terraform primarily for cluster observability
+
+#### ArgoCD
+- handles the deployment and management of all cluster services not deployed by Terraform
+- all ArgoCD services by default, will attempt to deploy at launch via Terraform config
+- ArgoCD will pick up changes to the k8s-manifest repository and alter deployments as needed
+
+#### monitoring layer
+- Prometheus and Grafana are used to monitor cluster health
+- ArgoCD and Rancher are also good places to look for cluster health and general monitoring
+
+```mermaid
+flowchart TD
+    %% components
+    dep[host server dependencies]
+    tform_1[Terraform - k3s]
+    tform_2[Terraform - all other modules]
+    manifests[k8s manifests]
+    rancher[Rancher]
+    argo[ArgoCD]
+    git[individual service repositories]
+    ghcr[GitHub Container Registry]
+    
+    %% deployment flow
+    dep --> tform_1
+    git --> ghcr
+    tform_1 --> tform_2
+    tform_2 --> rancher
+    tform_2 --> argo
+    manifests --> argo
+    ghcr --> argo
+
+    subgraph Monitoring Layer 
+        grafana[Grafana]
+        prometheus[Prometheus]
+    end
+
+
 ```
